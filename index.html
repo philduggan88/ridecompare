@@ -437,7 +437,9 @@ function toast(msg) {
 /* ---------- OneMap address search ---------- */
 async function searchOneMap(q) {
   const url = `https://www.onemap.gov.sg/api/common/elastic/search?searchVal=${encodeURIComponent(q)}&returnGeom=Y&getAddrDetails=Y&pageNum=1`;
-  const res = await fetch(url);
+  // Cap the wait so a stalled connection can't leave the search spinner
+  // (or the Compare button below) stuck forever with no feedback.
+  const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
   if (!res.ok) throw new Error("OneMap " + res.status);
   const data = await res.json();
   return (data.results || []).slice(0, 6).map(r => {
@@ -554,7 +556,9 @@ function removeFav(i) {
 /* ---------- Routing (OSRM public server) ---------- */
 async function getRoute(p, d) {
   const url = `https://router.project-osrm.org/route/v1/driving/${p.lon},${p.lat};${d.lon},${d.lat}?overview=false`;
-  const res = await fetch(url);
+  // Cap the wait — without this, a stalled OSRM request leaves "Getting
+  // route…" spinning on the Compare button with no way out but reloading.
+  const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
   if (!res.ok) throw new Error("OSRM " + res.status);
   const data = await res.json();
   if (!data.routes || !data.routes.length) throw new Error("No route");
@@ -738,7 +742,7 @@ function locateMe(silent) {
 
 async function reverseGeocode(lat, lon) {
   try {
-    const res = await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lon}&zoom=18&addressdetails=1`);
+    const res = await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lon}&zoom=18&addressdetails=1`, { signal: AbortSignal.timeout(8000) });
     const data = await res.json();
     const a = data.address || {};
     const road = [a.house_number, a.road].filter(Boolean).join(" ");
