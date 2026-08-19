@@ -380,8 +380,23 @@ function distKm(a, b) {
   return 2 * R * Math.asin(Math.sqrt(s));
 }
 
+// Singapore sits at a single fixed UTC+8 offset with no daylight saving, so
+// deriving peak/late-night windows from the *device's* local clock is wrong
+// whenever that clock isn't on SGT (a visitor whose phone kept its home
+// timezone, a browser/tester defaulting to UTC, etc.) — surcharge windows
+// would silently apply hours off. Intl's Asia/Singapore formatter sidesteps
+// the device timezone entirely and needs no extra dependency.
+function sgTimeParts(now) {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Singapore", weekday: "short", hour: "numeric", minute: "numeric", hourCycle: "h23",
+  }).formatToParts(now);
+  const get = (type) => parts.find((p) => p.type === type).value;
+  const dow = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 }[get("weekday")];
+  return { dow, t: Number(get("hour")) + Number(get("minute")) / 60 };
+}
+
 function fareContext(p, d, now = new Date()) {
-  const dow = now.getDay(), t = now.getHours() + now.getMinutes() / 60;
+  const { dow, t } = sgTimeParts(now);
   const weekday = dow >= 1 && dow <= 5;
   const amPeakTaxi = (weekday && t >= 6 && t < 9.5) || (!weekday && t >= 10 && t < 14);
   const pmPeak = t >= 18;                 // 6pm–11:59pm daily, 25% on the meter
