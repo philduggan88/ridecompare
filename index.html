@@ -554,7 +554,7 @@ function addFav() {
   const place = state.dropoff || state.pickup;
   if (!place) { toast("Pick an address first, then save it"); return; }
   const label = prompt("Label for this place (e.g. Home, Work):", place.name);
-  if (!label) return;
+  if (!label || !label.trim()) return;
   const favs = getFavs();
   favs.push({ label: label.trim(), place });
   saveFavs(favs);
