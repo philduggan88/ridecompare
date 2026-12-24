@@ -13,7 +13,8 @@ jump straight into the app you pick.
 None of the five operators expose a public fare-quote API, so live surge prices
 can't be pulled by a third-party app. RideCompare instead:
 
-1. Geocodes both addresses with **OneMap** (Singapore government, free, no key).
+1. Geocodes both addresses with OpenStreetMap data: **Photon** for names and
+   streets, **Nominatim** for 6-digit postcodes (both free, no key).
 2. Gets real driving distance/time from the public **OSRM** router
    (padded ×1.35 for SG traffic).
 3. Applies each operator's published fare structure

@@ -1,4 +1,4 @@
-const CACHE = "ridecompare-v14";
+const CACHE = "ridecompare-v15";
 const ASSETS = [
   "./", "./index.html", "./manifest.json", "./icon.svg",
   "./icons/grab.png", "./icons/gojek.png", "./icons/tada.png",
@@ -18,7 +18,7 @@ self.addEventListener("activate", (e) => {
   );
 });
 
-// App shell only; API calls (OneMap, OSRM) always go to network. Serve from
+// App shell only; API calls (geocoders, OSRM) always go to network. Serve from
 // cache, refresh in the background so updates arrive without a CACHE bump.
 self.addEventListener("fetch", (e) => {
   const url = new URL(e.request.url);

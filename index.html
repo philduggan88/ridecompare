@@ -64,6 +64,7 @@
   .suggestions .item { padding: 10px 14px; font-size: 14px; cursor: pointer; border-bottom: 1px solid var(--border); }
   .suggestions .item:last-child { border-bottom: none; }
   .suggestions .item:active, .suggestions .item:hover { background: rgba(78,161,255,0.12); }
+  .suggestions .item.empty { cursor: default; color: var(--muted); }
   .suggestions .item .addr { font-size: 11px; color: var(--muted); margin-top: 2px; }
 
   .row-actions { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; }
@@ -238,7 +239,8 @@
 
     <h3>How each estimate is built</h3>
     <ol>
-      <li><b>Addresses → coordinates</b> via OneMap, the Singapore government geocoder.</li>
+      <li><b>Addresses → coordinates</b> via OpenStreetMap data (the Photon and
+        Nominatim geocoders). © OpenStreetMap contributors.</li>
       <li><b>Real driving route</b> (distance and time) from the OSRM public router, with the drive
         time padded ×1.35 for Singapore traffic.</li>
       <li><b>Each operator's fare structure</b> is applied: base fare + per-km + per-minute +
@@ -267,8 +269,8 @@
       heavy surge can still exceed it. The ranking is more reliable than the exact figure.</p>
 
     <h3>Data &amp; privacy</h3>
-    <p class="fine">Everything runs in your browser. Searched addresses are sent only to OneMap and
-      OSRM to geocode and route your trip — there are no accounts, no tracking, and nothing is
+    <p class="fine">Everything runs in your browser. Searched addresses are sent only to Photon,
+      Nominatim and OSRM to geocode and route your trip — there are no accounts, no tracking, and nothing is
       stored server-side. Saved places live in your device's local storage. Estimates are built
       from public sources only — operator rate cards, published platform fees, and press fare
       tests. No ride records, addresses, or receipts are used or collected.</p>
@@ -455,30 +457,53 @@ function toast(msg) {
   toastTimer = setTimeout(() => t.classList.remove("show"), 2400);
 }
 
-/* ---------- OneMap address search ---------- */
-async function searchOneMap(q) {
-  const url = `https://www.onemap.gov.sg/api/common/elastic/search?searchVal=${encodeURIComponent(q)}&returnGeom=Y&getAddrDetails=Y&pageNum=1`;
-  // Cap the wait so a stalled connection can't leave the search spinner
-  // (or the Compare button below) stuck forever with no feedback.
+/* ---------- Address search ----------
+   OneMap's search API needs a login token since late 2026, which a public
+   static page can't hold. Names and streets go to Photon; Nominatim's usage
+   policy forbids autocomplete, so it only gets complete 6-digit postcodes. */
+const SG_BBOX = "103.59,1.15,104.1,1.48";
+
+async function fetchJson(url) {
+  // Cap the wait so a stalled connection can't leave the search hanging.
   const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
-  if (!res.ok) throw new Error("OneMap " + res.status);
-  const data = await res.json();
-  return (data.results || []).slice(0, 6).map(r => {
-    const nil = (v) => !v || v === "NIL";
-    // Prefer the building/mall name; fall back to what matched the search
-    const name = titleCase(!nil(r.BUILDING) ? r.BUILDING : r.SEARCHVAL);
-    // Build a clean address from parts instead of OneMap's run-together ADDRESS
-    const street = [r.BLK_NO, r.ROAD_NAME].filter((v) => !nil(v)).map(titleCase).join(" ");
-    const address = [street, nil(r.POSTAL) ? null : `S${r.POSTAL}`].filter(Boolean).join(", ") || titleCase(r.ADDRESS);
-    return { name, address, lat: parseFloat(r.LATITUDE), lon: parseFloat(r.LONGITUDE) };
-  });
+  if (!res.ok) throw new Error(`${new URL(url).hostname} returned ${res.status}`);
+  return res.json();
 }
-function titleCase(s) {
-  return (s || "").toLowerCase().replace(/\b\w/g, c => c.toUpperCase())
-    .replace(/\bSg\b/g, "SG").replace(/\bMrt\b/g, "MRT").replace(/\bLrt\b/g, "LRT")
-    .replace(/\bHdb\b/g, "HDB").replace(/\bCbd\b/g, "CBD")
-    // station codes: (Ew15), (Ns26 / Ew14) → uppercase
-    .replace(/\(([a-z]{2}\d+[a-z0-9\s/]*)\)/gi, (m, g) => `(${g.toUpperCase()})`);
+
+function searchPlaces(q) {
+  const postcode = q.match(/^(?:singapore|s)?\s*\(?(\d{6})\)?$/i);
+  return postcode ? searchPostcode(postcode[1]) : searchPhoton(q);
+}
+
+// Photon fuzzy-matches digits (597630 returns 597610, 2km away), so postcodes
+// need an exact lookup.
+async function searchPostcode(code) {
+  const [hit] = await fetchJson(`https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&countrycodes=sg&limit=1&postalcode=${code}`);
+  if (!hit) return [];
+  const lat = parseFloat(hit.lat), lon = parseFloat(hit.lon);
+  const { address: a = {} } = await fetchJson(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lon}&zoom=18&addressdetails=1`);
+  // Only borrow the street address if it really belongs to this postcode.
+  const street = a.postcode === code && a.house_number && a.road ? `${a.house_number} ${a.road}` : null;
+  return [{ name: street || `Singapore ${code}`, address: `S${code}`, lat, lon }];
+}
+
+async function searchPhoton(q) {
+  const params = new URLSearchParams({ q, limit: 15, lang: "en", lat: 1.3521, lon: 103.8198, bbox: SG_BBOX });
+  ["!amenity:atm", "!amenity:parking", "!highway:service"].forEach(t => params.append("osm_tag", t));
+  const data = await fetchJson(`https://photon.komoot.io/api/?${params}`);
+  const seen = new Set();
+  return data.features.flatMap(({ properties: p, geometry }) => {
+    if (p.countrycode !== "SG" || p.osm_value === "postcode") return [];   // bbox also covers Johor Bahru
+    const street = [p.housenumber, p.street].filter(Boolean).join(" ");
+    const name = p.name || street;
+    const kind = p.osm_key === "railway" ? "Station" : null;
+    const key = `${name}|${kind || street}`.toLowerCase();
+    if (!name || seen.has(key)) return [];
+    seen.add(key);
+    const where = [street !== name ? street : null, p.postcode ? `S${p.postcode}` : null].filter(Boolean).join(", ");
+    const [lon, lat] = geometry.coordinates;
+    return [{ name, kind, address: where || p.district || "Singapore", lat, lon }];
+  }).slice(0, 6);
 }
 
 /* ---------- Autocomplete wiring ---------- */
@@ -487,33 +512,52 @@ function wireField(inputId) {
   const sug = $(inputId + "-sug");
   let debounce, lastQuery = "";
 
+  const addRow = (className, title, detail) => {
+    const row = document.createElement("div");
+    row.className = className;
+    // textContent, not innerHTML: OpenStreetMap names are publicly editable.
+    [[title, ""], [detail, "addr"]].forEach(([text, cls]) => {
+      if (!text) return;
+      const line = document.createElement("div");
+      line.className = cls;
+      line.textContent = text;
+      row.appendChild(line);
+    });
+    sug.appendChild(row);
+    return row;
+  };
+
   input.addEventListener("input", () => {
     state[inputId] = null;
     updateGo();
     const q = input.value.trim();
+    lastQuery = q;
     clearTimeout(debounce);
-    if (q.length < 3) { sug.classList.remove("open"); return; }
+    sug.classList.remove("open");
+    sug.innerHTML = "";
+    // Wait for a full postcode: partial digits only produce wrong matches.
+    if (q.length < 3 || /^\d{3,5}$/.test(q)) return;
     debounce = setTimeout(async () => {
-      lastQuery = q;
-      try {
-        const results = await searchOneMap(q);
-        if (q !== lastQuery) return;
-        sug.innerHTML = "";
-        if (!results.length) { sug.classList.remove("open"); return; }
-        results.forEach(r => {
-          const div = document.createElement("div");
-          div.className = "item";
-          div.innerHTML = `<div>${r.name}</div><div class="addr">${r.address}</div>`;
-          div.addEventListener("click", () => selectPlace(inputId, r));
-          sug.appendChild(div);
-        });
-        sug.classList.add("open");
-      } catch (e) {
-        toast("Address search failed — check connection");
+      let results, error;
+      try { results = await searchPlaces(q); } catch (e) { error = e; }
+      if (q !== lastQuery) return;
+      if (error) {
+        console.error("Address search failed:", error);
+        addRow("item empty", "Address search is unavailable", navigator.onLine ? "The map service didn't respond — try again shortly" : "You appear to be offline");
+      } else if (!results.length) {
+        addRow("item empty", "No matches in Singapore", "Try a building name, street address or 6-digit postcode");
+      } else {
+        results.forEach(r => addRow("item", r.name, [r.kind, r.address].filter(Boolean).join(" · "))
+          .addEventListener("click", () => selectPlace(inputId, r)));
       }
+      sug.classList.add("open");
     }, 300);
   });
 
+  // Dismissing the keyboard hides the list; tapping back in should restore it.
+  input.addEventListener("focus", () => {
+    if (!state[inputId] && sug.children.length && input.value.trim() === lastQuery) sug.classList.add("open");
+  });
   input.addEventListener("blur", () => setTimeout(() => sug.classList.remove("open"), 200));
 }
 
